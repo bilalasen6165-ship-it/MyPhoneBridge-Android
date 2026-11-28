@@ -1,5 +1,7 @@
 scrcpy*
+dist/
+build/
+.gradle/
 *.zip
 *.exe
-.gradle/
-build/
+*.msix
