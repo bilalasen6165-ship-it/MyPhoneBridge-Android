@@ -1,0 +1,9 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CLASSES_ROOT\DesktopBackground\Shell\WallpaperSetting]
+@="Wallpaper Setting"
+"Icon"="imageres.dll,-109"
+"Position"="Bottom"
+
+[HKEY_CLASSES_ROOT\DesktopBackground\Shell\WallpaperSetting\command]
+@="explorer.exe ms-settings:personalization-background"

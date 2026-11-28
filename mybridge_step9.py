@@ -1,0 +1,270 @@
+import os
+import platform
+import random
+import shutil
+import socket
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import messagebox, scrolledtext
+
+HOST_DEFAULT = "127.0.0.1"
+PORT_DEFAULT = 5050
+
+
+class MyPhoneBridgeStep9:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("MyPhoneBridge - Step 9")
+        self.root.geometry("680x560")
+
+        self.role = None
+        self.state = "Disconnected"
+        self.pairing_code = None
+
+        self.server_socket = None
+        self.client_socket = None
+        self.conn_socket = None
+        self.running = False
+
+        self._build_ui()
+        self._load_device_info()
+
+    def _build_ui(self):
+        info_frame = tk.LabelFrame(self.root, text="1. Desktop Device Info", padx=10, pady=8)
+        info_frame.pack(fill="x", padx=12, pady=6)
+        self.info_label = tk.Label(info_frame, text="Loading...", justify="left", anchor="w")
+        self.info_label.pack(fill="x")
+
+        pair_frame = tk.LabelFrame(self.root, text="2. Server / Client & Pairing", padx=10, pady=8)
+        pair_frame.pack(fill="x", padx=12, pady=6)
+
+        row1 = tk.Frame(pair_frame)
+        row1.pack(fill="x", pady=4)
+        tk.Button(row1, text="Start Server + New Code", command=self.start_server).pack(side="left", padx=4)
+        tk.Label(row1, text="Pairing Code:").pack(side="left", padx=(12, 6))
+
+        self.code_box = tk.Label(
+            row1,
+            text="------",
+            font=("Consolas", 14, "bold"),
+            bg="#ffffff",
+            fg="#000000",
+            relief="solid",
+            bd=2,
+            width=10,
+            padx=6,
+            pady=2,
+        )
+        self.code_box.pack(side="left")
+
+        row2 = tk.Frame(pair_frame)
+        row2.pack(fill="x", pady=6)
+        tk.Label(row2, text="Server IP:").pack(side="left")
+        self.ip_entry = tk.Entry(row2, width=15)
+        self.ip_entry.insert(0, HOST_DEFAULT)
+        self.ip_entry.pack(side="left", padx=4)
+
+        tk.Label(row2, text="Enter Code:").pack(side="left", padx=(8, 2))
+        self.client_code_entry = tk.Entry(row2, width=10)
+        self.client_code_entry.pack(side="left", padx=4)
+
+        tk.Button(row2, text="Connect as Client", command=self.connect_client).pack(side="left", padx=6)
+        tk.Button(row2, text="Disconnect", command=self.disconnect).pack(side="left", padx=6)
+
+        ctrl_frame = tk.LabelFrame(self.root, text="3. Status & Phone Control", padx=10, pady=8)
+        ctrl_frame.pack(fill="x", padx=12, pady=6)
+
+        self.status_label = tk.Label(
+            ctrl_frame,
+            text="State: Disconnected | Role: None",
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.status_label.pack(anchor="w")
+
+        btn_row = tk.Frame(ctrl_frame)
+        btn_row.pack(fill="x", pady=6)
+        tk.Button(btn_row, text="Open Phone (scrcpy --turn-screen-off)", command=self.open_phone).pack(side="left", padx=4)
+
+        log_frame = tk.LabelFrame(self.root, text="Activity Log", padx=10, pady=6)
+        log_frame.pack(fill="both", expand=True, padx=12, pady=6)
+        self.log_box = scrolledtext.ScrolledText(log_frame, height=12, state="disabled")
+        self.log_box.pack(fill="both", expand=True)
+
+    def _log(self, msg: str):
+        def _append():
+            self.log_box.configure(state="normal")
+            self.log_box.insert("end", msg + "\n")
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+        self.root.after(0, _append)
+
+    def _set_code_display(self, text: str):
+        def _apply():
+            self.code_box.configure(text=text)
+        self.root.after(0, _apply)
+
+    def _set_state(self, new_state: str, role: str = None):
+        self.state = new_state
+        if role is not None:
+            self.role = role
+        def _update():
+            self.status_label.configure(text=f"State: {self.state} | Role: {self.role or 'None'}")
+        self.root.after(0, _update)
+
+    def _load_device_info(self):
+        hostname = socket.gethostname()
+        try:
+            local_ip = socket.gethostbyname(hostname)
+        except socket.gaierror:
+            local_ip = "127.0.0.1"
+        os_info = f"{platform.system()} {platform.release()}"
+        self.info_label.configure(text=f"Name: {hostname} | Local IP: {local_ip} | OS: {os_info}")
+
+    def start_server(self):
+        self._log("[UI] Start Server + New Code button clicked.")
+        self.disconnect(silent=True)
+        self.role = "SERVER"
+        self.running = True
+        new_code = f"{random.randint(100000, 999999)}"
+        self.pairing_code = new_code
+        self._set_code_display(new_code)
+        self._set_state("Waiting for Pair", "SERVER")
+        self._log(f"[SERVER] Listening on 0.0.0.0:{PORT_DEFAULT} | Pairing Code: {new_code}")
+        threading.Thread(target=self._server_loop, daemon=True).start()
+
+    def _server_loop(self):
+        try:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("0.0.0.0", PORT_DEFAULT))
+            srv.listen(1)
+            srv.settimeout(1.0)
+            self.server_socket = srv
+
+            while self.running and self.state != "Connected":
+                try:
+                    conn, addr = srv.accept()
+                except socket.timeout:
+                    continue
+
+                data = conn.recv(1024).decode("utf-8", errors="ignore").strip()
+                if data.startswith("PAIR:"):
+                    given_code = data.split(":", 1)[1].strip()
+                    if given_code == self.pairing_code:
+                        conn.sendall(b"PAIRED_OK\n")
+                        self.conn_socket = conn
+                        self._set_state("Connected", "SERVER")
+                        self._log(f"[SERVER] Connected to client {addr}")
+                        self._listen_peer(conn)
+                        break
+                    else:
+                        conn.sendall(b"PAIR_REJECTED\n")
+                        conn.close()
+                        self._log(f"[SERVER] Invalid pairing code from {addr}")
+                else:
+                    conn.close()
+        except OSError as exc:
+            if self.running:
+                self._log(f"[SERVER ERROR] {exc}")
+
+    def connect_client(self):
+        self._log("[UI] Connect as Client button clicked.")
+        code = self.client_code_entry.get().strip()
+        ip = self.ip_entry.get().strip() or HOST_DEFAULT
+        if not code:
+            messagebox.showwarning("Missing Code", "Enter the 6-digit pairing code first.")
+            return
+
+        self.disconnect(silent=True)
+        self.role = "CLIENT"
+        self.running = True
+        self._set_state("Waiting for Pair", "CLIENT")
+        self._log(f"[CLIENT] Connecting to {ip}:{PORT_DEFAULT} with code {code}...")
+        threading.Thread(target=self._client_worker, args=(ip, code), daemon=True).start()
+
+    def _client_worker(self, ip: str, code: str):
+        try:
+            cli = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            cli.settimeout(5.0)
+            cli.connect((ip, PORT_DEFAULT))
+            cli.sendall(f"PAIR:{code}\n".encode("utf-8"))
+            resp = cli.recv(1024).decode("utf-8", errors="ignore").strip()
+
+            if resp == "PAIRED_OK":
+                cli.settimeout(1.0)
+                self.client_socket = cli
+                self.conn_socket = cli
+                self._set_state("Connected", "CLIENT")
+                self._log("[CLIENT] Connected to server.")
+                self._listen_peer(cli)
+            else:
+                self._log("[CLIENT] Pairing rejected: invalid code.")
+                self._set_state("Disconnected", "CLIENT")
+                cli.close()
+        except Exception as exc:
+            self._log(f"[CLIENT ERROR] {exc}")
+            self._set_state("Disconnected", "CLIENT")
+
+    def _listen_peer(self, sock: socket.socket):
+        while self.running and self.state == "Connected":
+            try:
+                msg = sock.recv(1024)
+                if not msg:
+                    self._log("[LINK] Peer disconnected.")
+                    self.disconnect(silent=True)
+                    break
+                if msg.decode("utf-8", errors="ignore").strip() == "DISCONNECT":
+                    self._log("[LINK] Peer requested disconnect.")
+                    self.disconnect(silent=True)
+                    break
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def disconnect(self, silent: bool = False):
+        self.running = False
+        for s in (self.conn_socket, self.client_socket, self.server_socket):
+            if s is not None:
+                try:
+                    if s is self.conn_socket:
+                        s.sendall(b"DISCONNECT\n")
+                except Exception:
+                    pass
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+        self.conn_socket = None
+        self.client_socket = None
+        self.server_socket = None
+        self.pairing_code = None
+        self._set_code_display("------")
+        self._set_state("Disconnected", None)
+        if not silent:
+            self._log("[SESSION] Disconnected.")
+
+    def open_phone(self):
+        self._log("[UI] Open Phone button clicked.")
+        if self.state != "Connected":
+            messagebox.showinfo("Not Connected", "Pair and connect first.")
+            return
+
+        scrcpy_path = shutil.which("scrcpy") or (r"C:\scrcpy\scrcpy.exe" if os.path.exists(r"C:\scrcpy\scrcpy.exe") else None)
+        if not scrcpy_path:
+            self._log("[ERROR] scrcpy not found.")
+            return
+
+        try:
+            subprocess.Popen([scrcpy_path, "--turn-screen-off"])
+            self._log("[PHONE] scrcpy started with --turn-screen-off")
+        except Exception as exc:
+            self._log(f"[PHONE ERROR] {exc}")
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = MyPhoneBridgeStep9(root)
+    root.mainloop()

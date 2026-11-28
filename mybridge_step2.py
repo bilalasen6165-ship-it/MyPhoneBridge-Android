@@ -1,0 +1,323 @@
+import platform
+import random
+import socket
+import threading
+import tkinter as tk
+from tkinter import messagebox
+
+PORT = 5055
+
+
+def get_desktop_info():
+  pc_name = platform.node()
+  os_info = f"{platform.system()} {platform.release()}"
+  ip_addr = "127.0.0.1"
+  try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.connect(("8.8.8.8", 80))
+    ip_addr = s.getsockname()[0]
+    s.close()
+  except Exception:
+    pass
+  return pc_name, ip_addr, os_info
+
+
+class ServerRoleWindow:
+
+  def __init__(self, master, pc_name, ip_addr):
+    self.top = tk.Toplevel(master)
+    self.top.title("MyBridge - Server Mode")
+    self.top.geometry("480x290")
+
+    self.pair_code = self.gen_code()
+    self.running = True
+    self.server_sock = None
+
+    tk.Label(
+        self.top,
+        text="Use as Server (Desktop Host)",
+        font=("Arial", 14, "bold"),
+        pady=6,
+    ).pack()
+    tk.Label(
+        self.top, text=f"Host: {pc_name} | IP: {ip_addr}", font=("Arial", 9)
+    ).pack()
+
+    self.code_lbl = tk.Label(
+        self.top,
+        text=f"Pairing Code: {self.pair_code}",
+        font=("Consolas", 18, "bold"),
+        fg="#0d47a1",
+        pady=8,
+    )
+    self.code_lbl.pack()
+
+    tk.Button(
+        self.top,
+        text="New Pairing Code",
+        command=self.refresh_code,
+        bg="#1565c0",
+        fg="white",
+        width=18,
+    ).pack(pady=4)
+
+    self.conn_lbl = tk.Label(
+        self.top,
+        text="Status: Waiting for Client...",
+        fg="#e65100",
+        font=("Arial", 11, "bold"),
+    )
+    self.conn_lbl.pack(pady=8)
+
+    self.top.protocol("WM_DELETE_WINDOW", self.on_close)
+    threading.Thread(target=self.listen_client, daemon=True).start()
+
+  def gen_code(self):
+    return f"{random.randint(100000, 999999)}"
+
+  def refresh_code(self):
+    self.pair_code = self.gen_code()
+    self.code_lbl.config(text=f"Pairing Code: {self.pair_code}")
+    self.conn_lbl.config(
+        text="Status: New code ready. Waiting for Client...", fg="#e65100"
+    )
+
+  def set_status(self, text, color):
+    if self.top.winfo_exists():
+      self.top.after(0, lambda: self.conn_lbl.config(text=text, fg=color))
+
+  def listen_client(self):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    self.server_sock = sock
+    try:
+      sock.bind(("0.0.0.0", PORT))
+      sock.listen(5)
+      while self.running:
+        try:
+          conn, addr = sock.accept()
+        except OSError:
+          break
+        code = conn.recv(1024).decode("utf-8").strip()
+        if code == self.pair_code:
+          conn.sendall(b"CONNECTED")
+          self.set_status(f"Status: Connected ({addr[0]})", "#1b5e20")
+          while self.running:
+            msg = conn.recv(1024)
+            if not msg:
+              break
+          conn.close()
+          if self.running:
+            self.set_status("Status: Waiting for Client...", "#e65100")
+        else:
+          conn.sendall(b"WRONG_CODE")
+          conn.close()
+    finally:
+      sock.close()
+
+  def on_close(self):
+    self.running = False
+    if self.server_sock:
+      try:
+        self.server_sock.close()
+      except Exception:
+        pass
+    self.top.destroy()
+
+
+class ClientRoleWindow:
+
+  def __init__(self, master, default_ip):
+    self.top = tk.Toplevel(master)
+    self.top.title("MyBridge - Client Mode")
+    self.top.geometry("460x270")
+
+    tk.Label(
+        self.top,
+        text="Use as Client",
+        font=("Arial", 14, "bold"),
+        pady=8,
+    ).pack()
+
+    grid = tk.Frame(self.top)
+    grid.pack(pady=6)
+
+    tk.Label(grid, text="Server IP:").grid(row=0, column=0, padx=6, pady=4)
+    self.ip_entry = tk.Entry(grid, width=20)
+    self.ip_entry.insert(0, default_ip)
+    self.ip_entry.grid(row=0, column=1, padx=6, pady=4)
+
+    tk.Label(grid, text="Pairing Code:").grid(row=1, column=0, padx=6, pady=4)
+    self.code_entry = tk.Entry(grid, width=20)
+    self.code_entry.grid(row=1, column=1, padx=6, pady=4)
+
+    tk.Button(
+        self.top,
+        text="Connect",
+        command=self.connect_to_server,
+        bg="#2e7d32",
+        fg="white",
+        width=18,
+    ).pack(pady=8)
+
+    self.status_lbl = tk.Label(
+        self.top,
+        text="Status: Not Connected",
+        fg="#b71c1c",
+        font=("Arial", 11, "bold"),
+    )
+    self.status_lbl.pack(pady=4)
+
+  def connect_to_server(self):
+    ip = self.ip_entry.get().strip()
+    code = self.code_entry.get().strip()
+    if not ip or not code:
+      messagebox.showwarning(
+          "Missing Info", "Enter both Server IP and Pairing Code."
+      )
+      return
+
+    try:
+      s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+      s.settimeout(4)
+      s.connect((ip, PORT))
+      s.sendall(code.encode("utf-8"))
+      reply = s.recv(1024).decode("utf-8").strip()
+      s.close()
+
+      if reply == "CONNECTED":
+        self.status_lbl.config(text="Status: Connected", fg="#1b5e20")
+        messagebox.showinfo("Connected", "Connected to Server!")
+      else:
+        self.status_lbl.config(
+            text="Status: Wrong Pairing Code", fg="#b71c1c"
+        )
+        messagebox.showerror("Failed", "Pairing code does not match.")
+    except Exception as e:
+      self.status_lbl.config(text="Status: Connection Failed", fg="#b71c1c")
+      messagebox.showerror("Error", str(e))
+
+
+class MyBridgeApp:
+
+  def __init__(self, root):
+    self.root = root
+    self.root.title("MyPhoneBridge - Step 2")
+    self.root.geometry("500x430")
+    self.sent_otp = None
+
+    pc_name, ip_addr, os_info = get_desktop_info()
+
+    info_frame = tk.LabelFrame(
+        root, text="Desktop Info", padx=10, pady=6, font=("Arial", 10, "bold")
+    )
+    info_frame.pack(fill="x", padx=12, pady=8)
+    tk.Label(
+        info_frame, text=f"Name: {pc_name}   |   IP: {ip_addr}", anchor="w"
+    ).pack(fill="x")
+    tk.Label(info_frame, text=f"OS: {os_info}", anchor="w").pack(fill="x")
+
+    login_frame = tk.LabelFrame(
+        root,
+        text="Login (Phone Number or Email)",
+        padx=10,
+        pady=8,
+        font=("Arial", 10, "bold"),
+    )
+    login_frame.pack(fill="x", padx=12, pady=6)
+
+    tk.Label(login_frame, text="Phone or Email:").grid(
+        row=0, column=0, sticky="w", pady=3
+    )
+    self.contact_entry = tk.Entry(login_frame, width=26)
+    self.contact_entry.grid(row=0, column=1, padx=6, pady=3)
+
+    tk.Button(
+        login_frame, text="Send Code", command=self.send_code, width=12
+    ).grid(row=0, column=2, padx=4)
+
+    tk.Label(login_frame, text="Enter Code:").grid(
+        row=1, column=0, sticky="w", pady=3
+    )
+    self.code_entry = tk.Entry(login_frame, width=16)
+    self.code_entry.grid(row=1, column=1, sticky="w", padx=6, pady=3)
+
+    tk.Button(
+        login_frame,
+        text="Verify Login",
+        command=self.verify_code,
+        bg="#2e7d32",
+        fg="white",
+        width=12,
+    ).grid(row=1, column=2, padx=4)
+
+    self.auth_status = tk.Label(
+        login_frame,
+        text="Status: Not Logged In",
+        fg="#b71c1c",
+        font=("Arial", 9, "bold"),
+    )
+    self.auth_status.grid(row=2, column=0, columnspan=3, sticky="w", pady=4)
+
+    role_frame = tk.LabelFrame(
+        root, text="Select Role", padx=10, pady=8, font=("Arial", 10, "bold")
+    )
+    role_frame.pack(fill="x", padx=12, pady=8)
+
+    self.server_btn = tk.Button(
+        role_frame,
+        text="Use as Server",
+        command=lambda: self.select_role("Server", pc_name, ip_addr),
+        state=tk.DISABLED,
+        width=18,
+    )
+    self.server_btn.pack(side=tk.LEFT, padx=10)
+
+    self.client_btn = tk.Button(
+        role_frame,
+        text="Use as Client",
+        command=lambda: self.select_role("Client", pc_name, ip_addr),
+        state=tk.DISABLED,
+        width=18,
+    )
+    self.client_btn.pack(side=tk.LEFT, padx=10)
+
+  def send_code(self):
+    contact = self.contact_entry.get().strip()
+    if not contact:
+      messagebox.showwarning(
+          "Missing Input", "Please enter a phone number or email."
+      )
+      return
+    self.sent_otp = f"{random.randint(100000, 999999)}"
+    self.auth_status.config(
+        text=f"Code sent to {contact}: {self.sent_otp} (Demo code)", fg="#0d47a1"
+    )
+
+  def verify_code(self):
+    entered = self.code_entry.get().strip()
+    if not self.sent_otp:
+      messagebox.showwarning("No Code", "Click 'Send Code' first.")
+      return
+    if entered == self.sent_otp:
+      self.auth_status.config(
+          text="Status: Logged In! Choose Server or Client.", fg="#1b5e20"
+      )
+      self.server_btn.config(state=tk.NORMAL)
+      self.client_btn.config(state=tk.NORMAL)
+    else:
+      messagebox.showerror(
+          "Wrong Code", "The verification code does not match."
+      )
+
+  def select_role(self, role, pc_name, ip_addr):
+    if role == "Server":
+      ServerRoleWindow(self.root, pc_name, ip_addr)
+    else:
+      ClientRoleWindow(self.root, ip_addr)
+
+
+if __name__ == "__main__":
+  root = tk.Tk()
+  app = MyBridgeApp(root)
+  root.mainloop()

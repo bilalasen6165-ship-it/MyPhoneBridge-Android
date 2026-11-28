@@ -1,0 +1,7 @@
+[ADB] No Android devices detected.
+[UI] Start Server + New Code button clicked.
+[SERVER] Listening on 0.0.0.0:5050 | Code: 626845 (TTL: 30s, single-use)
+[ADB] No Android devices detected.
+[ADB] No Android devices detected.
+[UI] Check Battery button clicked.
+[ADB] No Android devices detected.
